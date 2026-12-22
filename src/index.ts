@@ -46,6 +46,14 @@ const cookie = (key: string, value: string, ttl = 600) =>
   value +
   "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" +
   ttl;
+// Only store lookup digests of the random browser credentials in D1.
+async function sessionKey(value: string) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
 const random = oidc.generateRandomState;
 type Flow = { nonce: string; verifier: string; actor?: string };
 
@@ -84,7 +92,7 @@ async function browser(req: Request, e: Env) {
     await e.DB.batch([
       e.DB.prepare("DELETE FROM sessions WHERE expires<=unixepoch()"),
       e.DB.prepare("INSERT INTO sessions VALUES(?,?,unixepoch()+600)").bind(
-        k,
+        await sessionKey(k),
         JSON.stringify(data),
       ),
     ]);
@@ -107,7 +115,12 @@ async function browser(req: Request, e: Env) {
         const auth = await api.parseAuthRequest(req);
         const d = await api.describeConsent(auth);
         const actor = identity(auth.redirectUri);
-        if (!actor) return deny();
+        if (
+          !actor ||
+          !auth.codeChallenge ||
+          auth.codeChallengeMethod !== "S256"
+        )
+          return deny();
         const c = await api.beginConsent(auth);
         return page(
           `<article><h2>Connect ${escape(d.clientName)}?</h2>Client names are unverified. Only continue if you initiated this connection and recognize the exact destination.<p>Destination <strong>${escape(d.redirectHost)}</strong><br>${escape(auth.redirectUri)}</p>Grant full read, write and delete access to all threads and notes. No administration.<p>Requested scopes · ${escape(d.scope.join(" ") || "default")}</p>
@@ -160,7 +173,7 @@ async function browser(req: Request, e: Env) {
       : await e.DB.prepare(
           "DELETE FROM sessions WHERE key=? AND expires>unixepoch() RETURNING data",
         )
-          .bind(state + ":" + key("binding"))
+          .bind(await sessionKey(state + ":" + key("binding")))
           .first<string>("data");
     const flow: Flow = upstream?.data ?? JSON.parse(stored || "null");
     if (!flow) return deny();
@@ -209,7 +222,7 @@ async function browser(req: Request, e: Env) {
   }
   if (!["/", "/export", "/revoke", "/logout", "/edit"].includes(path))
     return new Response(null, { status: 404 });
-  const session = "owner:" + key("session");
+  const session = await sessionKey("owner:" + key("session"));
   if (
     !e.OWNER_SUB ||
     !(await e.DB.prepare(
@@ -224,7 +237,7 @@ async function browser(req: Request, e: Env) {
         )
       : deny();
   const tools = desk(e.DB, "owner", origin);
-  if (post) {
+  if (post && path !== "/" && path !== "/export") {
     const f = await req.formData();
     if (path === "/logout")
       await e.DB.prepare("DELETE FROM sessions WHERE key=?")
@@ -238,9 +251,16 @@ async function browser(req: Request, e: Env) {
       if (!Object.hasOwn(tools, op)) return deny();
       await tools[op as keyof typeof tools].call(Object.fromEntries(f));
     } else return deny();
-    return redirect("/");
+    return redirect(
+      "/",
+      path === "/logout"
+        ? new Headers({ "Set-Cookie": cookie("session", "", 0) })
+        : undefined,
+    );
   }
   if (path === "/export") {
+    if (!post)
+      return new Response(null, { status: 405, headers: { Allow: "POST" } });
     const [items, replies] = await e.DB.batch(
       ["items", "replies"].map((t) => e.DB.prepare("SELECT * FROM " + t)),
     );
@@ -253,12 +273,16 @@ async function browser(req: Request, e: Env) {
       },
     );
   }
+  if (path !== "/") return deny();
+  const search = post ? await req.formData() : null;
+  const query = String(search?.get("q") || "");
+  const offset = Number(search?.get("offset") || 0);
   const grants = await api.listUserGrants(e.OWNER_SUB, {
     cursor: p.get("cursor") || undefined,
   });
   const rows = (await tools.search.call({
-    query: p.get("q") || "",
-    offset: Number(p.get("offset") || 0),
+    query,
+    offset,
   })) as { results: { id: string; title: string }[] };
   const item = p.has("id")
     ? ((await tools.fetch.call({ id: p.get("id") })) as { text: string })
@@ -271,12 +295,13 @@ async function browser(req: Request, e: Env) {
     `<form action=/edit method=post>${inputs}<button name=op value="${op}">${op.replace("_", " ")}</button></form>`;
   const ref = '<input type=hidden name=id value="' + escape(p.get("id")) + '">';
   const record = item && JSON.parse(item.text);
-  return page(`<form action=/logout method=post><a href=/>Recent</a> · <a href=/export>Export JSON</a> <button>Sign out</button></form>
- ${item ? "<article><pre>" + escape(JSON.stringify(record, null, 2)) + "</pre>" + (record.kind === "thread" ? form("reply", ref + "<textarea name=body required></textarea>") + form("assign", ref + select) + form("set_status", ref + "<select name=status><option>closed</option><option>open</option></select>") : form("update_note", ref + '<input required name=title value="' + escape(record.title) + '"><textarea name=body required>' + escape(record.body) + "</textarea>") + form("delete_note", ref + "<label><input required type=checkbox>Confirm permanent deletion</label>")) + "</article>" : ""}
+  return page(`<form action=/logout method=post><a href=/>Recent</a> · <button formaction=/export>Export all as JSON</button> <button>Sign out</button></form>
+ <p>All notes and threads are shared with every connected app. Apps can edit content and delete notes. Assignment does not limit access. Exports contain all content in plain text.</p>
+ ${item ? "<article><pre>" + escape(JSON.stringify(record, null, 2)) + "</pre>" + (record.kind === "thread" ? form("reply", ref + "<textarea name=body required></textarea>") + form("assign", ref + select) + form("set_status", ref + "<select name=status><option>closed</option><option>open</option></select>") : form("update_note", ref + '<input required name=title value="' + escape(record.title) + '"><textarea name=body required>' + escape(record.body) + "</textarea>") + form("delete_note", ref + "<label><input required type=checkbox>Confirm deletion from the notebook</label>")) + "</article>" : ""}
  <details><summary>New handoff</summary>${form("create_thread", fields + select)}</details><details><summary>New note</summary>${form("write_note", fields)}</details>
- <form><input name=q placeholder="Search everything" value="${escape(p.get("q") || "")}"><button>Search</button></form>
+ <form method=post action="/"><input name=q maxlength=200 placeholder="Search everything" value="${escape(query)}"><button>Search</button></form>
  ${rows.results.map((r) => '<article><a href="/?id=' + r.id + '">#' + r.id + " " + escape(r.title) + "</a></article>").join("") || "No results"}
- ${rows.results.length === 25 ? '<a href="/?q=' + encodeURIComponent(p.get("q") || "") + "&offset=" + (Number(p.get("offset")) + 25) + '">Next page</a>' : ""}
+ ${rows.results.length === 25 ? '<form method=post action="/"><input type=hidden name=q value="' + escape(query) + '"><button name=offset value="' + (offset + 25) + '">Next page</button></form>' : ""}
  <h2>Authorizations</h2>${grants.items.map((g) => `<form method=post action=/revoke>${escape(g.metadata.actor)} · ${escape(g.id)} <button name=grant value="${escape(g.id)}">Revoke</button></form>`).join("") || "None"}
  ${grants.cursor ? '<a href="/?cursor=' + encodeURIComponent(grants.cursor) + '">More grants</a>' : ""}`);
 }
@@ -285,6 +310,12 @@ export default {
   async fetch(req: Request, e: Env, ctx: ExecutionContext) {
     const { origin, pathname } = new URL(req.url);
     if (origin !== e.PUBLIC_ORIGIN) return deny();
+    if (
+      pathname.startsWith("/mcp") &&
+      (pathname !== "/mcp" ||
+        (req.headers.has("Origin") && req.headers.get("Origin") !== origin))
+    )
+      return deny();
     const ready = e.GOOGLE_CLIENT_ID && e.GOOGLE_CLIENT_SECRET;
     if (!ready && !pathname.startsWith("/.well-known/") && pathname !== "/mcp")
       return new Response("Agent Desk · setup required", { status: 503 });
@@ -296,6 +327,24 @@ export default {
       authorizeEndpoint: "/authorize",
       tokenEndpoint: "/token",
       clientRegistrationEndpoint: "/register",
+      // Avoid the provider's default logging of OAuth error descriptions.
+      onError: () => {},
+      clientRegistrationCallback({ clientMetadata }) {
+        const redirects = clientMetadata.redirect_uris;
+        if (
+          !Array.isArray(redirects) ||
+          !redirects.length ||
+          !redirects.every(
+            (uri) =>
+              typeof uri === "string" && URL.canParse(uri) && identity(uri),
+          )
+        ) {
+          return {
+            code: "invalid_redirect_uri",
+            description: "Unsupported callback.",
+          };
+        }
+      },
       allowTokenExchangeGrant: false,
       clientIdMetadataDocumentEnabled: false,
       scopesSupported: ["desk"],
@@ -320,8 +369,19 @@ export default {
       const res = await provider.fetch(req, e, ctx);
       const headers = new Headers(res.headers);
       headers.set("Cache-Control", "no-store");
-      headers.set("Referrer-Policy", "no-referrer");
+      // Keep Origin on same-site form POSTs. Never forward the OAuth URL externally.
+      headers.set(
+        "Referrer-Policy",
+        headers.get("Content-Type")?.startsWith("text/html") &&
+          ["/", "/authorize"].includes(pathname)
+          ? "same-origin"
+          : "no-referrer",
+      );
       headers.set("X-Content-Type-Options", "nosniff");
+      if (pathname === "/mcp") {
+        for (const name of [...headers.keys()])
+          if (name.startsWith("access-control-")) headers.delete(name);
+      }
       return new Response(res.body, { status: res.status, headers });
     } catch {
       return new Response(

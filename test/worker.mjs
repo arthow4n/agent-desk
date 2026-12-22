@@ -26,6 +26,18 @@ test("locked until configured", async (t) => {
   const { hit } = setup(t);
   assert.equal((await hit("/")).status, 503);
   assert.equal((await hit("/mcp", { method: "POST" })).status, 401);
+  const sameOrigin = await hit("/mcp", { method: "POST", headers: { origin } });
+  assert.equal(sameOrigin.status, 401);
+  assert.equal(sameOrigin.headers.get("access-control-allow-origin"), null);
+  assert.equal(
+    (
+      await hit("/mcp", {
+        method: "POST",
+        headers: { origin: "https://other.example" },
+      })
+    ).status,
+    403,
+  );
   const meta = await (
     await hit("/.well-known/oauth-authorization-server")
   ).json();
@@ -99,6 +111,10 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
   assert.equal((await finish(await hit("/login", post({})))).status, 403);
   sub = "owner";
   const admin = cookies(await finish(await hit("/login", post({}))));
+  const stored = await db.prepare("SELECT key FROM sessions").all();
+  assert.ok(
+    stored.results.length && stored.results.every((r) => !r.key.includes(":")),
+  );
   const resource = origin + "/mcp";
   async function connect(actor, unknown = false) {
     const redirect_uri = unknown
@@ -116,6 +132,11 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
         grant_types: ["authorization_code", "refresh_token"],
       }),
     });
+    if (unknown) {
+      assert.equal(reg.status, 400);
+      assert.equal((await reg.json()).error, "invalid_redirect_uri");
+      return;
+    }
     const { client_id } = await reg.json();
     assert.ok(client_id);
     const code_verifier = oauth.generateRandomCodeVerifier();
@@ -131,10 +152,8 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
           code_challenge_method: "S256",
         }),
     );
-    if (unknown) {
-      assert.equal(auth.status, 403);
-      return;
-    }
+
+    assert.equal(auth.headers.get("referrer-policy"), "same-origin");
     const html = await auth.text();
     assert.equal(auth.status, 200, html);
     const handle = html.match(/name=handle value="([^"]+)"/)[1];
@@ -230,7 +249,11 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
   );
   await call(b, "delete_note", note);
   const headers = { cookie: admin };
-  const data = await (await hit("/export", { headers })).json();
+  assert.equal((await hit("/export", { headers })).status, 405);
+  const download = await hit("/export", post({}, admin));
+  assert.equal(download.headers.get("cache-control"), "no-store");
+  const data = await download.json();
+  assert.deepEqual(Object.keys(data), ["items", "replies"]);
   assert.equal(data.replies[0].author, "gemini");
   assert.equal(data.items.length, 1);
   const html = await (await hit("/", { headers })).text();
@@ -251,8 +274,15 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
     detail.includes("&lt;script&gt;") || detail.includes("&#60;script&#62;"),
   );
   assert.equal((await hit("/export")).status, 403);
+  const results = await (await hit("/", post({ q: "Discuss" }, admin))).text();
+  assert.match(results, /#1 Example/);
+  assert.doesNotMatch(results, /#3 Private|\?q=/);
+  assert.match(html, /form method=post action="\/"><input name=q/);
+  assert.equal((await hit("/export", post({}))).status, 403);
   const grant = html.match(/chatgpt · ([^ ]+)/)[1];
   assert.equal((await hit("/revoke", post({ grant }, admin))).status, 303);
   assert.equal((await a("tools/list")).status, 401);
   assert.equal((await b("tools/list")).status, 200);
+  assert.equal((await hit("/logout", post({}, admin))).status, 303);
+  assert.equal((await hit("/export", post({}, admin))).status, 403);
 });
