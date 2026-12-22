@@ -1,0 +1,33 @@
+{
+  "name": "agent-desk",
+  "version": "1.0.0",
+  "description": "Shared inbox and notebook for AI assistants. Accessible as a MCP server deployed on Cloudflare.",
+  "scripts": {
+    "test": "tsc && npm run build && node --test test/*.mjs",
+    "build": "esbuild src/index.ts --external:cloudflare:* --charset=ascii --bundle --format=esm --platform=browser --target=es2022 --minify --outfile=dist/worker.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arthow4n/agent-desk.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/arthow4n/agent-desk/issues"
+  },
+  "homepage": "https://github.com/arthow4n/agent-desk#readme",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "oauth4webapi": "^3.8.9",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "esbuild": "^0.28.2",
+    "jose": "^6.3.1",
+    "miniflare": "^4.20260730.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  }
+}
