@@ -100,9 +100,10 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
   sub = "owner";
   const admin = cookies(await finish(await hit("/login", post({}))));
   const resource = origin + "/mcp";
-  async function connect(actor) {
-    const redirect_uri =
-      actor === "chatgpt"
+  async function connect(actor, unknown = false) {
+    const redirect_uri = unknown
+      ? "https://chatgpt.com.example.org/connector_platform_oauth_redirect"
+      : actor === "chatgpt"
         ? "https://chatgpt.com/connector_platform_oauth_redirect"
         : "https://oauth-redirect.googleusercontent.com/r/example";
     const reg = await hit("/register", {
@@ -130,9 +131,18 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
           code_challenge_method: "S256",
         }),
     );
+    if (unknown) {
+      assert.equal(auth.status, 403);
+      return;
+    }
     const html = await auth.text();
     assert.equal(auth.status, 200, html);
     const handle = html.match(/name=handle value="([^"]+)"/)[1];
+    const unbound = await hit(
+      "/authorize",
+      post({ handle, decision: "allow" }),
+    );
+    assert.equal(unbound.status, 400);
     const next = await hit(
       "/authorize",
       post({ actor: "spoofed", handle, decision: "allow" }, cookies(auth)),
@@ -178,6 +188,7 @@ test("DCR, Google consent, PKCE, MCP handoffs, notebook, export and independent 
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       });
   }
+  await connect("chatgpt", true);
   const a = await connect("chatgpt"),
     b = await connect("gemini");
   const init = await (

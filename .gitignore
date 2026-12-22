@@ -160,4 +160,6 @@ dist/
 .dev.vars*
 .wrangler/
 .env*
-
+client_secret*.json
+credentials.json
+agent-desk*.json
