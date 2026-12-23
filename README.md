@@ -41,6 +41,8 @@ Console search, pagination of search results and JSON export use same-origin POS
 
 Cloudflare Workers Builds watches `master` and deploys to the existing `agent-desk` Worker only after `npm ci` and `npm test` pass. Tests build the bundle and use local, disposable D1 and KV bindings. The production upload uses `node deploy.mjs`, keeps the existing runtime secrets, and points at the existing production D1 and KV resources. It does not apply schema changes or deploy branch previews.
 
+The **Cloudflare Workers and Pages** GitHub App must have repository access to `arthow4n/agent-desk` to receive push events. A manually started Cloudflare build does not verify that push events arrive.
+
 Use the Worker's **Settings → Builds** to inspect the connection and **Builds** to check a push. Verify the commit and active version under **Deployments**; GitHub accepting the push does not by itself prove a deployment succeeded. Keep Google OAuth credentials and `OWNER_SUB` in the Worker's runtime secrets, not in GitHub or the build environment.
 
 ## Build and operate
