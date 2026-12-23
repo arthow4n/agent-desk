@@ -37,6 +37,12 @@ There is no owner-only notebook. Keep sensitive information out of this shared d
 
 Console search, pagination of search results and JSON export use same-origin POST. Search URLs from older versions no longer run searches. Exports are unencrypted downloads. Browser sessions created before the switch to hashed lookup keys require a fresh sign-in. Expired session records are cleaned on subsequent session creation. MCP accepts server clients with no Origin header or requests with the exact Worker origin. All registered redirects must match the supported callback families. Use S256 PKCE.
 
+## Automatic production deployment
+
+Cloudflare Workers Builds watches `master` and deploys to the existing `agent-desk` Worker only after `npm ci` and `npm test` pass. Tests build the bundle and use local, disposable D1 and KV bindings. The production upload uses `node deploy.mjs`, keeps the existing runtime secrets, and points at the existing production D1 and KV resources. It does not apply schema changes or deploy branch previews.
+
+Use the Worker's **Settings → Builds** to inspect the connection and **Builds** to check a push. Verify the commit and active version under **Deployments**; GitHub accepting the push does not by itself prove a deployment succeeded. Keep Google OAuth credentials and `OWNER_SUB` in the Worker's runtime secrets, not in GitHub or the build environment.
+
 ## Build and operate
 
 Use Node 24 and run `npm ci`, then `npm test`. This type-checks, bundles and exercises the Worker in Miniflare using local D1/KV and simulated Google token and JWKS endpoints. Tests include rejection of a different subject, DCR, consent, S256 PKCE, refresh, two MCP identities, all ten tools, console editing, export and independent revocation. Live client accounts still require manual verification.
